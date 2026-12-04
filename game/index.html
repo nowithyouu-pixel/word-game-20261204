@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ECHO — the last-letter word chain game</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #14181f; color: #f2f0e8;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 24px 20px 40px; }
+  header h1 { font-size: 44px; margin: 0; letter-spacing: 6px; }
+  header h1 .echo { color: #ffb000; }
+  header p { margin: 6px 0 0; color: #b9b4a5; font-size: 17px; }
+  .hud {
+    display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0 14px;
+  }
+  .stat {
+    background: #1e242e; border: 1px solid #333c49; border-radius: 10px;
+    padding: 10px 14px; min-width: 92px;
+  }
+  .stat .label { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #9aa3b0; }
+  .stat .value { font-size: 24px; font-weight: 700; }
+  .stat .value.low { color: #ff5d5d; }
+  .need {
+    background: #2a2113; border: 1px solid #ffb000; border-radius: 10px;
+    padding: 14px 18px; font-size: 22px; margin: 0 0 14px;
+  }
+  .need b { color: #ffb000; font-size: 34px; }
+  .chain { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 8px; }
+  .chip {
+    background: #232a35; border: 1px solid #3a4453; border-radius: 999px;
+    padding: 6px 14px; font-size: 18px; font-weight: 600;
+  }
+  .chip.starter { border-color: #ffb000; color: #ffb000; }
+  .chip.latest { background: #ffb000; border-color: #ffb000; color: #14181f; }
+  .arrow { color: #6b7480; }
+  .gain { color: #9aa3b0; font-size: 14px; min-height: 20px; }
+  .message { font-size: 18px; margin: 10px 0 16px; min-height: 26px; }
+  .message.good { color: #7ee2a8; }
+  .message.bad { color: #ff8a8a; }
+  .message.info { color: #b9b4a5; }
+  form { display: flex; gap: 10px; margin: 0 0 22px; }
+  input[type="text"] {
+    flex: 1; background: #1e242e; color: #f2f0e8; border: 1px solid #4a5566;
+    border-radius: 10px; padding: 13px 16px; font-size: 19px;
+  }
+  input[type="text"]:focus { outline: 2px solid #ffb000; border-color: #ffb000; }
+  button {
+    background: #ffb000; color: #14181f; border: none; border-radius: 10px;
+    padding: 13px 20px; font-size: 17px; font-weight: 700; cursor: pointer;
+  }
+  button.secondary { background: #2a313d; color: #f2f0e8; border: 1px solid #4a5566; }
+  .actions { display: flex; gap: 10px; margin: 0 0 26px; }
+  #game-over {
+    background: #241a1a; border: 1px solid #ff5d5d; border-radius: 12px;
+    padding: 18px 20px; margin: 0 0 26px;
+  }
+  #game-over h2 { margin: 0 0 8px; color: #ff8a8a; }
+  #game-over p { margin: 6px 0; font-size: 17px; }
+  #howto {
+    background: #1a2029; border: 1px solid #333c49; border-radius: 12px;
+    padding: 6px 20px 12px;
+  }
+  #howto h2 { font-size: 20px; margin: 14px 0 8px; }
+  #howto p, #howto li { font-size: 16px; line-height: 1.55; color: #d6d2c6; }
+  #howto .controls { color: #9aa3b0; }
+  footer { margin-top: 26px; color: #6b7480; font-size: 13px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1><span class="echo">ECHO</span></h1>
+    <p>The last-letter word chain game — every word you play chooses the next letter.</p>
+  </header>
+
+  <div class="hud">
+    <div class="stat"><div class="label">Score</div><div class="value" id="score">0</div></div>
+    <div class="stat"><div class="label">Words chained</div><div class="value" id="chain-count">0</div></div>
+    <div class="stat"><div class="label">Level</div><div class="value" id="level">1</div></div>
+    <div class="stat"><div class="label">Combo</div><div class="value" id="combo">x1</div></div>
+    <div class="stat"><div class="label">Clock</div><div class="value" id="clock">30s</div></div>
+    <div class="stat"><div class="label">Strikes</div><div class="value" id="strikes">···</div></div>
+  </div>
+
+  <p class="need">Need a word starting with <b id="need-letter">n</b></p>
+  <div class="chain" id="chain"></div>
+  <div class="gain" id="gain"></div>
+  <p class="message info" id="message"></p>
+
+  <form id="play-form">
+    <input id="word-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+      placeholder="Type a word, then Enter" aria-label="Your word">
+    <button type="submit">Play</button>
+    <button type="button" class="secondary" id="hint-button">Hint (−50)</button>
+  </form>
+
+  <div id="game-over" class="hidden">
+    <h2>Game over — the chain snaps</h2>
+    <p>Final score: <b id="final-score">0</b> · words chained: <b id="final-words">0</b> · level reached: <b id="final-level">1</b></p>
+    <p><button type="button" id="again-button">Play again</button></p>
+  </div>
+
+  <div class="actions">
+    <button type="button" class="secondary" id="new-game-button">New game</button>
+  </div>
+
+  <section id="howto"></section>
+
+  <footer>ECHO · a word game in one page, no install, no network. Built for make.fun's “Build a Word Game People Want to Play” bounty.</footer>
+</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

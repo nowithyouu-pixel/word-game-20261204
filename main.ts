@@ -1,730 +1,176 @@
-// ECHO — the last-letter word chain game.
+// ECHO — the last-letter word chain game (Node 22, standard library only): the game is this
+// directory's game/ folder, plain static files a desktop browser loads offline (game/index.html
+// and its ES modules, no library and no network request), and the program hands it in. It copies
+// game/ and screenshots/ from beside this file to /output and writes /output/dossier.json, the
+// summary the judge reads, with the vendored make.fun library. The game: chain words, each one
+// starting with the last letter of the previous word; combo scoring, levels, a shrinking clock,
+// 3 strikes. Screenshots (the first by name is the cover) are fixed states of the same game:
+// ?shot=start, ?shot=play and ?shot=end.
 //
-// One rule drives everything: every word you play must start with the
-// last letter of the previous word. Chain words, grow your combo, and
-// don't run out of letters — or time.
-//
-//   node main.ts            play interactively (needs a TTY)
-//   node main.ts --demo     play the scripted demo game
-//   node main.ts < /dev/null   demo game (stdin is not a TTY)
-//
-// Node 22+, standard library only. No network, no dependencies.
-// The demo path is fully deterministic: same output on every run.
+// Serve it locally with a static server over game/, then open http://localhost:8080.
+// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import * as readline from "node:readline";
+import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildDossier } from './vendor/makefun-game.ts';
+import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
 
-// ---------------------------------------------------------------------------
-// Dictionary
-//
-// A hand-picked word list, grouped by starting letter so chains can keep
-// going from any letter. Every word is 3+ letters, lowercase, no proper
-// nouns. Rare letters (J, K, Q, X, Z) score bonus points, so they are
-// deliberately represented here.
-// ---------------------------------------------------------------------------
+const here = fileURLToPath(new URL('.', import.meta.url));
+const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-const WORDS: readonly string[] = [
-  // A
-  "able", "actor", "acute", "adapt", "adult", "after", "agent", "agile",
-  "agree", "alarm", "album", "alert", "alien", "alive", "alley", "allow",
-  "alone", "alpha", "altar", "amber", "anchor", "ancient", "anger", "angle",
-  "animal", "ankle", "answer", "apart", "apple", "april", "arcade", "arena",
-  "argue", "arise", "armor", "army", "around", "arrive", "arrow", "artist",
-  "aside", "aspect", "atlas", "atom", "attack", "august", "aunt", "author",
-  "autumn", "avenue", "awake", "aware", "away", "awful", "azure",
-  // B
-  "baby", "back", "bacon", "badge", "bake", "balance", "ball", "banana",
-  "band", "bank", "bare", "bark", "barn", "base", "basket", "bath", "battle",
-  "beach", "beam", "bean", "bear", "beast", "beat", "beauty", "bed", "beef",
-  "beer", "before", "begin", "behind", "belief", "bell", "below", "belt",
-  "bench", "bend", "berry", "beside", "best", "better", "beyond", "big",
-  "bill", "bird", "birth", "bite", "bitter", "black", "blade", "blame",
-  "blank", "blast", "blend", "bless", "blind", "block", "blood", "blow",
-  "blue", "board", "boat", "body", "boil", "bold", "bolt", "bomb", "bond",
-  "bone", "book", "boost", "boot", "border", "borrow", "boss", "both",
-  "bottle", "bottom", "bounce", "bound", "bowl", "box", "brain", "branch",
-  "brave", "bread", "break", "breath", "breeze", "brick", "bridge", "brief",
-  "bright", "bring", "broad", "broke", "bronze", "brook", "brother", "brown",
-  "brush", "bubble", "bucket", "budget", "build", "bulb", "bull", "bump",
-  "bunch", "burn", "burst", "bury", "bus", "bush", "busy", "butter",
-  "button", "buy", "buzz",
-  // C
-  "cabin", "cable", "cake", "calm", "camel", "camera", "camp", "canal",
-  "candle", "candy", "canvas", "cap", "capital", "captain", "car", "carbon",
-  "card", "care", "career", "cargo", "carpet", "carrot", "carry", "cart",
-  "case", "cash", "castle", "cat", "catch", "cause", "cave", "ceiling",
-  "celebrate", "cell", "cent", "center", "century", "cereal", "certain",
-  "chain", "chair", "chalk", "chance", "change", "chaos", "chapter", "charge",
-  "charm", "chart", "chase", "cheap", "check", "cheese", "chef", "cherry",
-  "chess", "chest", "chicken", "chief", "child", "chip", "chocolate",
-  "choice", "choose", "chop", "church", "circle", "citizen", "city", "civil",
-  "claim", "clap", "class", "claw", "clay", "clean", "clear", "clerk",
-  "clever", "click", "cliff", "climb", "clock", "close", "cloth", "cloud",
-  "club", "coach", "coast", "coat", "code", "coffee", "coin", "cold",
-  "collar", "collect", "colony", "color", "column", "comb", "come", "comedy",
-  "comfort", "comic", "common", "company", "compare", "compass", "compete",
-  "complain", "complete", "complex", "compose", "computer", "concert",
-  "condition", "conduct", "confirm", "confuse", "congress", "connect",
-  "consider", "consist", "constant", "contact", "contain", "content",
-  "contest", "context", "continue", "contract", "control", "convert", "cook",
-  "cool", "copper", "copy", "cord", "core", "corn", "corner", "correct",
-  "cost", "cotton", "couch", "could", "count", "country", "couple", "course",
-  "court", "cousin", "cover", "crack", "craft", "crane", "crash", "crazy",
-  "cream", "create", "credit", "creek", "crew", "cricket", "crime", "crisis",
-  "crisp", "critical", "crop", "cross", "crowd", "crown", "crucial", "cruel",
-  "crush", "cry", "crystal", "culture", "cup", "cure", "curious", "current",
-  "curtain", "curve", "custom", "cut", "cycle",
-  // D
-  "dad", "daily", "damage", "dance", "danger", "dare", "dark", "data", "date",
-  "daughter", "dawn", "day", "dead", "deal", "dear", "death", "debate",
-  "debt", "decade", "decide", "declare", "decline", "decorate", "deep",
-  "deer", "defeat", "defend", "define", "degree", "delay", "deliver",
-  "demand", "democracy", "denial", "dense", "deny", "depart", "depend",
-  "deposit", "depth", "deputy", "derive", "describe", "desert", "design",
-  "desire", "desk", "despite", "detail", "detect", "develop", "device",
-  "devil", "devote", "diagram", "dial", "diamond", "diary", "dice", "die",
-  "diet", "differ", "difficult", "dig", "digital", "dinner", "direct",
-  "dirt", "disaster", "discover", "discuss", "disease", "dish", "dismiss",
-  "display", "distance", "distant", "distinct", "distribute", "district",
-  "divide", "divine", "doctor", "document", "dog", "dollar", "domain",
-  "donate", "done", "door", "dose", "dot", "double", "doubt", "dove", "down",
-  "dozen", "draft", "drag", "dragon", "drain", "drama", "draw", "dream",
-  "dress", "drift", "drink", "drive", "driver", "drop", "drum", "dry",
-  "duck", "due", "dull", "dust", "duty",
-  // E
-  "each", "eager", "eagle", "early", "earn", "earth", "ease", "east", "easy",
-  "eat", "echo", "economy", "edge", "edit", "education", "effect", "effort",
-  "egg", "eight", "either", "elbow", "elder", "elect", "elegant", "element",
-  "elephant", "elite", "else", "embark", "embarrass", "ember", "embrace",
-  "emerge", "emotion", "empire", "employ", "empty", "enable", "end", "enemy",
-  "energy", "engage", "engine", "english", "enjoy", "enough", "ensure",
-  "enter", "entire", "entry", "envelope", "envy", "episode", "equal",
-  "equip", "era", "erase", "error", "escape", "essay", "essential",
-  "establish", "estate", "estimate", "ethics", "even", "evening", "event",
-  "every", "evidence", "evil", "exact", "exam", "examine", "example",
-  "exceed", "excellent", "except", "exchange", "excite", "excuse", "exercise",
-  "exhaust", "exist", "exit", "expand", "expect", "expense", "expert",
-  "explain", "explode", "explore", "export", "expose", "express", "extend",
-  "extra", "extreme", "eye",
-  // F
-  "face", "fact", "factor", "fail", "fair", "faith", "fall", "false", "fame",
-  "family", "famous", "fan", "fancy", "far", "farm", "fashion", "fast",
-  "fat", "fate", "father", "fault", "favor", "fear", "feast", "feather",
-  "feature", "february", "fee", "feed", "feel", "fellow", "female", "fence",
-  "festival", "fetch", "fever", "few", "fiction", "field", "fierce", "fight",
-  "figure", "file", "fill", "film", "final", "finance", "find", "fine",
-  "finger", "finish", "fire", "firm", "first", "fish", "fit", "fix", "flag",
-  "flame", "flash", "flat", "flavor", "flee", "fleet", "flesh", "flight",
-  "float", "flock", "flood", "floor", "flour", "flow", "flower", "fluid",
-  "fly", "focus", "fog", "fold", "folk", "follow", "food", "fool", "foot",
-  "for", "force", "forest", "forget", "fork", "form", "formal", "former",
-  "fortune", "forward", "found", "frame", "free", "freeze", "frequent",
-  "fresh", "friend", "frog", "from", "front", "frost", "fruit", "fuel",
-  "full", "fun", "function", "fund", "funny", "fur", "furnace", "future",
-  // G
-  "gain", "galaxy", "gallery", "game", "gap", "garage", "garden", "gas",
-  "gate", "gather", "gave", "gaze", "gear", "gem", "general", "genius",
-  "gentle", "gesture", "ghost", "giant", "gift", "giggle", "girl", "give",
-  "glad", "glass", "gleam", "glide", "globe", "glory", "glove", "glow",
-  "goal", "goat", "gold", "golf", "gone", "good", "goose", "gossip", "got",
-  "govern", "grab", "grace", "grade", "grain", "grand", "grape", "graph",
-  "grasp", "grass", "grateful", "grave", "gray", "great", "greed", "green",
-  "greet", "grey", "grid", "grief", "grin", "grind", "grip", "grocery",
-  "ground", "group", "grow", "growth", "guard", "guess", "guest", "guide",
-  "guilt", "guitar", "gulf", "gun",
-  // H
-  "habit", "hair", "half", "hall", "hand", "handle", "hang", "happen",
-  "happy", "harbor", "hard", "harm", "harvest", "hat", "hate", "have",
-  "hawk", "hazard", "head", "heal", "health", "hear", "heart", "heat",
-  "heaven", "heavy", "hedge", "heel", "height", "held", "hello", "helmet",
-  "help", "hence", "herb", "here", "hero", "hers", "hide", "high", "hill",
-  "hint", "hip", "hire", "history", "hit", "hobby", "hold", "hole",
-  "holiday", "hollow", "holy", "home", "honest", "honey", "honor", "hook",
-  "hope", "horizon", "horn", "horse", "hospital", "host", "hot", "hotel",
-  "hour", "house", "however", "huge", "human", "humor", "hundred", "hungry",
-  "hunt", "hurry", "hurt", "husband", "hut",
-  // I
-  "ice", "icon", "idea", "ideal", "identify", "idle", "ignore", "ill",
-  "illegal", "image", "imagine", "imitate", "immense", "impact", "imply",
-  "import", "impose", "impress", "improve", "inch", "incident", "include",
-  "income", "increase", "indeed", "index", "indicate", "indoor", "industry",
-  "infant", "infect", "infinite", "influence", "inform", "ingredient",
-  "inhabit", "injury", "ink", "inner", "input", "insect", "inside", "insight",
-  "insist", "inspect", "inspire", "install", "instance", "instead",
-  "instrument", "insult", "insurance", "intake", "intend", "intense",
-  "intent", "interest", "internal", "internet", "interpret", "interrupt",
-  "interview", "into", "introduce", "invent", "invest", "invite", "involve",
-  "iron", "island", "issue", "item", "itself", "ivory",
-  // J
-  "jacket", "jail", "jam", "january", "jar", "jaw", "jazz", "jealous",
-  "jeans", "jelly", "jewel", "job", "join", "joint", "joke", "jolly",
-  "journal", "journey", "joy", "judge", "juice", "july", "jump", "june",
-  "jungle", "junior", "jury", "just",
-  // K
-  "keen", "keep", "key", "kick", "kid", "kill", "kind", "king", "kiss",
-  "kitchen", "kite", "kitten", "knee", "knife", "knight", "knit", "knock",
-  "knot", "know",
-  // L
-  "label", "labor", "ladder", "lady", "lagoon", "lake", "lamp", "land", "lane",
-  "language", "lantern", "lap", "large", "last", "late", "laugh", "launch",
-  "laundry", "law", "lawn", "layer", "lazy", "lead", "leaf", "league",
-  "lean", "learn", "leather", "leave", "lecture", "left", "leg", "legal",
-  "lemon", "lend", "length", "lens", "lesson", "let", "letter", "level",
-  "liberty", "library", "license", "lid", "lie", "life", "lift", "light",
-  "like", "likely", "limb", "limit", "line", "link", "lion", "lip", "liquid",
-  "list", "listen", "little", "live", "load", "loan", "local", "lock",
-  "log", "lonely", "long", "look", "loose", "lord", "lose", "loss", "lost",
-  "lot", "loud", "love", "low", "loyal", "luck", "lunch", "lung",
-  // M
-  "machine", "mad", "magic", "mail", "main", "major", "make", "male", "mall",
-  "man", "manage", "manner", "many", "map", "march", "margin", "marine",
-  "mark", "market", "marry", "marsh", "mask", "mass", "master", "match",
-  "mate", "math", "matter", "may", "maybe", "mayor", "meal", "mean",
-  "measure", "meat", "mechanic", "medal", "media", "medical", "medicine",
-  "medium", "meet", "melody", "melt", "member", "memory", "mental", "mention",
-  "menu", "mercy", "mere", "merit", "mess", "message", "metal", "meter",
-  "method", "middle", "might", "mild", "mile", "milk", "mill", "mind",
-  "mine", "minor", "minute", "miracle", "mirror", "miss", "mist", "mistake",
-  "mix", "mobile", "model", "modern", "modest", "moment", "money", "monitor",
-  "monkey", "month", "mood", "moon", "moral", "more", "morning", "mortal",
-  "most", "mother", "motion", "motor", "mount", "mountain", "mouse", "mouth",
-  "move", "movie", "much", "mud", "multiple", "murder", "muscle", "museum",
-  "music", "must", "mutual", "myself", "mystery", "myth",
-  // N
-  "nail", "name", "narrow", "nation", "native", "natural", "nature", "navy",
-  "near", "neat", "necessary", "neck", "need", "needle", "negative",
-  "neglect", "neighbor", "neither", "nerve", "nest", "net", "network",
-  "neutral", "never", "new", "news", "next", "nice", "night", "nine",   "noble", "nobody", "nod", "noise", "none", "noon", "nor", "normal", "north",
-  "nose", "note", "nothing", "notice", "notion", "novel", "now", "nuclear",
-  "number", "nurse", "nut",
-  // O
-  "oak", "oasis", "oath", "obey", "object", "oblige", "observe", "obtain",
-  "obvious", "occasion", "occupy", "occur", "ocean", "october", "odd",
-  "off", "offer", "office", "officer", "often", "oil", "old", "olive",
-  "once", "one", "onion", "only", "onto", "open", "opera", "opinion",
-  "oppose", "option", "orange", "orbit", "order", "ordinary", "organ",
-  "origin", "other", "ought", "ounce", "our", "out", "outer", "output",
-  "outside", "oven", "over", "owe", "owl", "own", "owner", "oxygen",
-  // P
-  "pace", "pack", "page", "pain", "paint", "pair", "palace", "pale", "pan",
-  "panel", "panic", "paper", "parade", "parent", "park", "part", "party",
-  "pass", "past", "path", "patient", "pattern", "pause", "pay", "peace",
-  "peach", "peak", "pear", "peasant", "pen", "pencil", "people", "pepper",
-  "per", "perfect", "perform", "perhaps", "period", "permanent", "permit",
-  "person", "pet", "phase", "phone", "photo", "phrase", "physical", "piano",
-  "pick", "picture", "piece", "pig", "pile", "pilot", "pin", "pink", "pint",
-  "pioneer", "pipe", "pitch", "pity", "place", "plain", "plan", "plane",
-  "planet", "plant", "plastic", "plate", "platform", "play", "pleasant",
-  "please", "pleasure", "plenty", "plot", "plug", "plus", "pocket", "poem",
-  "poet", "point", "poison", "pole", "police", "policy", "polite", "pond",
-  "pool", "poor", "popular", "port", "portion", "portrait", "pose",
-  "position", "positive", "possess", "possible", "post", "pot", "potato",
-  "pound", "pour", "powder", "power", "practical", "praise", "pray",
-  "precise", "predict", "prefer", "prepare", "present", "president",
-  "press", "pressure", "pretty", "prevent", "price", "pride", "priest",
-  "prime", "prince", "print", "prior", "prison", "private", "prize",
-  "probably", "problem", "process", "produce", "product", "profession",
-  "profile", "profit", "program", "progress", "project", "promise",
-  "prompt", "proof", "proper", "property", "propose", "protect", "proud",
-  "prove", "provide", "public", "publish", "pull", "pulse", "pump",
-  "punch", "punish", "pupil", "purchase", "pure", "purpose", "purse",
-  "push", "put",
-  // Q
-  "quality", "quarrel", "quarter", "queen", "quest", "question", "quick",
-  "quiet", "quilt", "quite", "quiz", "quote",
-  // R
-  "rabbit", "race", "radar", "radio", "rail", "rain", "rainbow", "raise",
-  "rally", "random", "range", "rank", "rapid", "rare", "rate", "rather",
-  "ratio", "raw", "reach", "react", "read", "ready", "real", "realize",
-  "realm", "reason", "rebel", "recall", "receive", "recent", "recipe",
-  "reckon", "record", "recover", "red", "reduce", "refer", "reflect",
-  "reform", "refuse", "regard", "region", "register", "regret", "regular",
-  "reject", "relate", "relax", "release", "relevant", "relief", "rely",
-  "remain", "remark", "remember", "remind", "remote", "remove", "rent",
-  "repair", "repeat", "replace", "reply", "report", "represent", "request",
-  "rescue", "research", "reserve", "resist", "resolve", "resort", "resource",
-  "respect", "respond", "rest", "result", "retire", "return", "reveal",
-  "review", "reward", "rice", "rich", "ride", "ridge", "right", "ring",
-  "riot", "rise", "risk", "river", "road", "roar", "roast", "rock", "rocket",
-  "role", "roll", "roof", "room", "root", "rope", "rose", "rough", "round",
-  "route", "row", "royal", "rub", "rude", "ruin", "rule", "run", "rural",
-  "rush", "rust",
-  // S
-  "sacred", "sad", "safe", "sail", "sake", "salad", "sale", "salt", "same",
-  "sample", "sand", "satellite", "satisfy", "sauce", "save", "say", "scale",
-  "scan", "scare", "scene", "scheme", "school", "science", "scissors",
-  "scope", "score", "scout", "scrap", "scream", "screen", "screw", "script",
-  "sea", "search", "season", "seat", "second", "secret", "section",
-  "secure", "see", "seed", "seek", "seem", "select", "self", "sell", "send",
-  "senior", "sense", "sentence", "separate", "series", "serious", "serve",
-  "session", "set", "settle", "seven", "several", "severe", "shade",
-  "shadow", "shake", "shall", "shame", "shape", "share", "sharp", "she",
-  "sheep", "sheet", "shelf", "shell", "shelter", "shift", "shine", "ship",
-  "shirt", "shock", "shoe", "shoot", "shop", "shore", "short", "should",
-  "shoulder", "shout", "show", "shower", "shut", "shy", "sick", "side",
-  "sight", "sign", "signal", "silence", "silk", "silly", "silver", "similar",
-  "simple", "since", "sing", "single", "sink", "sir", "sister", "sit",
-  "site", "situation", "six", "size", "skate", "sketch", "ski", "skill",
-  "skin", "skirt", "sky", "slave", "sleep", "slice", "slide", "slight",
-  "slip", "slope", "slow", "small", "smart", "smell", "smile", "smoke",
-  "smooth", "snake", "snow", "soap", "social", "society", "sock",
-  "soft", "soil", "solar", "soldier", "solid", "solve", "some", "son",
-  "song", "soon", "sorrow", "sort", "soul", "sound", "soup", "source",
-  "south", "space", "spare", "speak", "special", "species", "specific",
-  "speech", "speed", "spell", "spend", "sphere", "spill", "spin", "spirit",
-  "split", "spoil", "spoke", "spoon", "sport", "spot", "spray", "spread",
-  "spring", "square", "stable", "staff", "stage", "stair", "stake", "stand",
-  "standard", "star", "stare", "start", "state", "station", "stay", "steady",
-  "steak", "steal", "steam", "steel", "steep", "stem", "step", "stick",
-  "still", "sting", "stir", "stock", "stomach", "stone", "stood", "stop",
-  "store", "storm", "story", "stove", "straight", "strange", "straw",
-  "stream", "street", "strength", "stress", "stretch", "strict", "strike",
-  "string", "strip", "stroke", "strong", "struggle", "student", "studio",
-  "study", "stuff", "stupid", "style", "subject", "submit", "substance",
-  "succeed", "such", "sudden", "suffer", "sugar", "suggest", "suit", "sum",
-  "summer", "sun", "super", "supply", "support", "suppose", "sure",
-  "surface", "surprise", "surround", "survey", "survive", "suspect",
-  "swallow", "swear", "sweat", "sweet", "swim", "swing", "switch", "sword",
-  "symbol", "system",
-  // T
-  "table", "tackle", "tail", "take", "tale", "talent", "talk", "tall",
-  "tank", "tap", "tape", "target", "task", "taste", "tax", "tea", "teach",
-  "team", "tear", "technical", "tedious", "teen", "tell", "temper",
-  "temple", "tend", "tennis", "tent", "term", "terrible", "test", "text",
-  "than", "thank", "that", "the", "their", "them", "then", "theory",
-  "there", "these", "they", "thick", "thin", "thing", "think", "third",
-  "thirst", "thirty", "this", "thorough", "those", "though", "thought",
-  "thousand", "thread", "threat", "three", "throat", "through", "throw",
-  "thumb", "thunder", "thus", "ticket", "tide", "tie", "tiger", "tight",
-  "tile", "till", "time", "tin", "tiny", "tip", "tired", "title",   "toast", "today", "toe", "together", "toilet", "told", "tomato", "tone",
-  "tongue", "tonight", "too", "tool", "tooth", "top", "topic", "total",
-  "touch", "tough", "tour", "toward", "towel", "tower", "town", "toy",
-  "trace", "track", "trade", "traffic", "trail", "train", "transfer",
-  "trap", "travel", "tray", "treat", "tree", "trend", "trial", "tribe",
-  "trick", "trip", "troop", "trouble", "truck", "true", "trunk", "trust",
-  "truth", "try", "tube", "tune", "tunnel", "turn", "twice", "twin", "two",
-  "type", "typical",
-  // U
-  "ugly", "umbrella", "unable", "uncle", "under", "understand", "unfair",
-  "unfold", "uniform", "union", "unique", "unit", "unite", "unity",
-  "universal", "unknown", "unless", "until", "upon", "upper", "upset",
-  "urban", "urge", "use", "useful", "usual",
-  // V
-  "vacation", "vain", "valid", "valley", "valuable", "value", "van", "vapor",
-  "variety", "various", "vary", "vast", "vegetable", "vehicle", "velvet",
-  "vendor", "venture", "verb", "verify", "verse", "version", "very",
-  "vessel", "veteran", "via", "victim", "victory", "video", "view", "village",
-  "vine", "violence", "violet", "violin", "virtual", "virtue", "virus",
-  "visible", "vision", "visit", "visual", "vital", "vivid", "voice",
-  "volcano", "volume", "vote", "voyage",
-  // W
-  "wage", "wait", "wake", "walk", "wall", "wander", "want", "war", "warm",
-  "warn", "wash", "waste", "watch", "water", "wave", "way", "weak",
-  "wealth", "wear", "weather", "web", "wedding", "week", "weigh", "weird",
-  "welcome", "well", "west", "wet", "whale", "what", "wheat", "wheel",
-  "when", "where", "which", "while", "whisper", "white", "who", "whole",
-  "why", "wide", "width", "wife", "wild", "will", "win", "wind", "window",
-  "wine", "wing", "winner", "winter", "wipe", "wire", "wisdom", "wise",
-  "wish", "with", "within", "without", "witness", "wolf", "woman", "wonder",
-  "wood", "wool", "word", "work", "world", "worry", "worth", "would",
-  "wound", "wrap", "wreck", "wrist", "write", "wrong",
-  // X
-  "xenon", "xray", "xylophone",
-  // Y
-  "yacht", "yard", "yarn", "year", "yearn", "yellow", "yes", "yesterday",
-  "yet", "yield", "yoga", "yolk", "you", "young", "your", "youth",
-  // Z
-  "zebra", "zenith", "zero", "zigzag", "zinc", "zipper", "zodiac", "zone",
-  "zoo", "zoom",
-];
+mkdirSync(out, { recursive: true });
+cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
+mkdirSync(join(out, 'screenshots'), { recursive: true });
+if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 
-const DICT = new Set(WORDS);
-const BY_FIRST = new Map<string, string[]>();
-for (const w of WORDS) {
-  const k = w[0];
-  const arr = BY_FIRST.get(k);
-  if (arr) arr.push(w);
-  else BY_FIRST.set(k, [w]);
+// The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
+// scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
+// files, in all, or a path under game/ over 1000 bytes: game/ counts beside /output's own 1000-entry cap, its
+// screenshots/ and dossier.json).
+const caps: DossierCaps = {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+  game_path_max_bytes: 1000,
+};
+try {
+  writeFileSync(
+    join(out, 'dossier.json'),
+    buildDossier(out, caps),
+  );
+} catch (err) {
+  if (!(err instanceof DossierError)) throw err;
+  // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
+  // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
+  console.error(refusalReport(out, 'game', caps, err));
+  process.exitCode = 1;
 }
 
-// Words a demo/interactive game can start from (last letter variety).
-const STARTERS = [
-  "orbit", "ember", "candle", "harbor", "lantern",
-  "meadow", "rocket", "silver", "tunnel", "velvet",
-];
+// ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
 
-const RARE_LETTERS = new Set(["j", "k", "q", "x", "z"]);
-const MAX_STRIKES = 3;
-const START_BUDGET_SEC = 30;
-const MIN_BUDGET_SEC = 10;
-const LEVEL_EVERY = 5;
-const HINT_COST = 50;
-
-// ---------------------------------------------------------------------------
-// Game state and rules
-// ---------------------------------------------------------------------------
-
-type GameState = {
-  starter: string;
-  chain: string[]; // words played, in order (starter is chain[0])
-  used: Set<string>;
-  score: number;
-  strikes: number;
-  level: number;
-  over: boolean;
-  reason: string;
-};
-
-function newGame(starter: string): GameState {
-  return {
-    starter,
-    chain: [starter],
-    used: new Set([starter]),
-    score: 0,
-    strikes: 0,
-    level: 1,
-    over: false,
-    reason: "",
+/**
+ * Every refusal buildDossier would make of `dir` under `caps`, one line each, where buildDossier itself stops at the
+ * first: a cap (`dossier cap:`) with the path over it and what was measured, a count or bytes, or another rule a file
+ * breaks (`dossier:`). `root` is the directory the kit hands in, game or app. It reads only directory listings and
+ * each screenshot's first 8 bytes.
+ */
+function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): string[] {
+  const found: string[] = [];
+  const n = (v: number): string => v.toLocaleString('en-US');
+  const cap = (k: 'max_files' | 'max_bytes' | 'path_max_bytes'): number | undefined => (caps as unknown as Record<string, number | undefined>)[`${root}_${k}`];
+  const isDirectory = (path: string): boolean => {
+    try {
+      return lstatSync(path).isDirectory();
+    } catch {
+      return false;
+    }
   };
-}
+  const listing = (path: string, shown: string) => {
+    try {
+      return readdirSync(path, { withFileTypes: true });
+    } catch {
+      found.push(`dossier: ${shown} cannot be read`);
+      return [];
+    }
+  };
 
-function needLetter(g: GameState): string {
-  return g.chain[g.chain.length - 1].slice(-1);
-}
-
-function timeBudgetSec(g: GameState): number {
-  return Math.max(MIN_BUDGET_SEC, START_BUDGET_SEC - (g.level - 1) * 2);
-}
-
-function comboMultiplier(g: GameState): number {
-  // One step up every 3 chained words, capped at x5.
-  return Math.min(1 + Math.floor((g.chain.length - 1) / 3), 5);
-}
-
-type ScoreBreakdown = {
-  base: number;
-  multiplier: number;
-  rareBonus: number;
-  longBonus: number;
-  total: number;
-  rareLetters: string[];
-};
-
-function scoreWord(g: GameState, word: string): ScoreBreakdown {
-  const base = word.length * 10;
-  const multiplier = comboMultiplier(g);
-  const rareLetters = [...new Set(word.split("").filter((c) => RARE_LETTERS.has(c)))];
-  const rareBonus = rareLetters.length * 25;
-  const longBonus = word.length >= 8 ? 100 : word.length >= 6 ? 50 : 0;
-  return { base, multiplier, rareBonus, longBonus, total: base * multiplier + rareBonus + longBonus, rareLetters };
-}
-
-type Verdict =
-  | { ok: true; breakdown: ScoreBreakdown; leveledUp: boolean }
-  | { ok: false; why: string };
-
-function playWord(g: GameState, raw: string): Verdict {
-  const word = raw.trim().toLowerCase();
-  const need = needLetter(g);
-  if (word.length < 3) return { ok: false, why: `too short — words need at least 3 letters` };
-  if (word[0] !== need) return { ok: false, why: `"${word}" starts with '${word[0]}' but the chain needs '${need}'` };
-  if (g.used.has(word)) return { ok: false, why: `"${word}" was already played` };
-  if (!DICT.has(word)) return { ok: false, why: `"${word}" is not in the word list` };
-
-  const breakdown = scoreWord(g, word);
-  g.chain.push(word);
-  g.used.add(word);
-  g.score += breakdown.total;
-
-  // Level up every LEVEL_EVERY chained words: bonus points, faster clock.
-  let leveledUp = false;
-  if ((g.chain.length - 1) % LEVEL_EVERY === 0) {
-    g.level += 1;
-    g.score += 200;
-    leveledUp = true;
+  // The tree, walked as buildDossier walks it: every file, directory and link is an entry, and the files' sizes are summed.
+  const treeDir = join(dir, root);
+  const maxEntries = cap('max_files') ?? Infinity;
+  const maxTreeBytes = cap('max_bytes') ?? Infinity;
+  const maxPathBytes = cap('path_max_bytes') ?? GAME_PATH_MAX_BYTES;
+  if (!isDirectory(treeDir)) found.push(`dossier: ${root}/ is missing or not a directory (it is a directory of static files, its index.html at its root)`);
+  else {
+    const files: { path: string; bytes: number }[] = [];
+    const directories: string[] = [];
+    const longPaths: string[] = [];
+    // The entries in each directory at the tree's root, at any depth: where a count over the cap comes from.
+    const under = new Map<string, number>();
+    let entries = 0;
+    const stack = [''];
+    while (stack.length > 0) {
+      const rel = stack.pop()!;
+      for (const e of listing(rel === '' ? treeDir : join(treeDir, rel), rel === '' ? `${root}/` : `${root}/${rel}/`)) {
+        const path = rel === '' ? e.name : `${rel}/${e.name}`;
+        const pathBytes = Buffer.byteLength(path);
+        if (pathBytes > maxPathBytes) longPaths.push(`dossier cap: ${root}/${path} is a path of ${n(pathBytes)} bytes (max ${n(maxPathBytes)})`);
+        entries++;
+        const top = path.split('/')[0]!;
+        const st = lstatSync(join(treeDir, path));
+        if (st.isDirectory()) {
+          directories.push(path);
+          stack.push(path);
+        } else if (st.isFile()) files.push({ path, bytes: st.size });
+        else found.push(`dossier: ${root}/${path} is a symbolic link or special file (${root}/ holds plain files and directories only)`);
+        if (rel !== '') under.set(top, (under.get(top) ?? 0) + 1);
+      }
+    }
+    found.push(...longPaths.slice(0, 5));
+    if (longPaths.length > 5) found.push(`dossier cap: ... and ${n(longPaths.length - 5)} more paths under ${root}/ over ${n(maxPathBytes)} bytes`);
+    if (entries > maxEntries) {
+      const most = [...under].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([top, count]) => `${root}/${top}/ (${n(count)})`);
+      found.push(`dossier cap: ${root}/ has ${n(entries)} files and directories (max ${n(maxEntries)})${most.length > 0 ? `; the most in ${most.join(', ')}` : ''}`);
+    }
+    const total = files.reduce((sum, f) => sum + f.bytes, 0);
+    if (total > maxTreeBytes) {
+      const largest = [...files].sort((a, b) => b.bytes - a.bytes).slice(0, 3).map((f) => `${root}/${f.path} (${n(f.bytes)} bytes)`);
+      found.push(`dossier cap: ${root}/'s files come to ${n(total)} bytes (max ${n(maxTreeBytes)}); the largest: ${largest.join(', ')}`);
+    }
+    const index = files.find((f) => f.path === 'index.html');
+    if (directories.includes('index.html')) found.push(`dossier: ${root}/index.html is a directory, not the page`);
+    else if (index === undefined) found.push(`dossier: ${root}/index.html is missing (the page a browser opens, at ${root}/'s root)`);
+    else if (index.bytes > INDEX_HTML_MAX_BYTES) found.push(`dossier cap: ${root}/index.html is ${n(index.bytes)} bytes (max ${n(INDEX_HTML_MAX_BYTES)})`);
   }
-  return { ok: true, breakdown, leveledUp };
-}
 
-function strike(g: GameState, why: string): void {
-  g.strikes += 1;
-  if (g.strikes >= MAX_STRIKES) {
-    g.over = true;
-    g.reason = `three strikes (${why})`;
+  // screenshots/: its plain files whose names do not start with '.', in name order, as buildDossier reads them.
+  const shotsDir = join(dir, 'screenshots');
+  const maxShots = Math.min(caps.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES);
+  const maxShotBytes = Math.min(caps.screenshots?.max_bytes ?? DOSSIER_MAX_BYTES, DOSSIER_MAX_BYTES);
+  if (!isDirectory(shotsDir)) found.push('dossier: screenshots/ is missing or not a directory (it holds your PNG or JPEG screenshots, the first by name the cover)');
+  else {
+    const shots = listing(shotsDir, 'screenshots/')
+      .filter((e) => e.isFile() && !e.name.startsWith('.'))
+      .map((e) => e.name)
+      .sort();
+    if (shots.length === 0) found.push('dossier: screenshots/ holds no image (the first by name is the cover)');
+    if (shots.length > maxShots) found.push(`dossier cap: screenshots/ has ${n(shots.length)} files (max ${n(maxShots)}): ${shots.join(', ')}`);
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (const name of shots) {
+      const path = join(shotsDir, name);
+      if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/.test(name)) found.push(`dossier: screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters, not starting with . or -`);
+      const bytes = lstatSync(path).size;
+      if (bytes > maxShotBytes) found.push(`dossier cap: screenshots/${name} is ${n(bytes)} bytes (max ${n(maxShotBytes)})`);
+      const head = Buffer.alloc(8);
+      const fd = openSync(path, 'r');
+      try {
+        readSync(fd, head, 0, 8, 0);
+      } finally {
+        closeSync(fd);
+      }
+      if (!head.equals(png) && !(head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff)) {
+        found.push(`dossier: screenshots/${name} is neither a PNG nor a JPEG (screenshots/ holds only the images: keep a file such as shots.json beside it)`);
+      }
+    }
   }
+  return found;
 }
 
-function hintWord(g: GameState): string | null {
-  const need = needLetter(g);
-  const options = (BY_FIRST.get(need) ?? []).filter((w) => !g.used.has(w));
-  return options.length > 0 ? options[0] : null;
-}
-
-function useHint(g: GameState): string | null {
-  const hint = hintWord(g);
-  if (hint === null) return null;
-  g.score = Math.max(0, g.score - HINT_COST);
-  return hint;
-}
-
-// ---------------------------------------------------------------------------
-// Rendering
-// ---------------------------------------------------------------------------
-
-function banner(): string {
+/** What main.ts prints on stderr when buildDossier refuses: every refusal dossierRefusals finds, then buildDossier's own words. */
+function refusalReport(dir: string, root: 'game' | 'app', caps: DossierCaps, err: Error): string {
+  let found: string[] = [];
+  try {
+    found = dossierRefusals(dir, root, caps);
+  } catch {
+    // A file that went away mid-walk: buildDossier's own words below still name what it refused.
+  }
+  if (found.length === 0) return `main.ts: no dossier.json written: ${err.message}`;
   return [
-    "==============================",
-    "  ECHO — the last-letter word chain",
-    "==============================",
-    "Every word must start with the last letter of the previous word.",
-    "Longer words score more. Chain 3+ words to raise your combo (up to x5).",
-    "Rare letters (J K Q X Z) pay +25 each. Words of 6+ letters pay +50, 8+ pay +100.",
-    `Every ${LEVEL_EVERY} chained words: level up, +200, and the clock ticks 2s faster.`,
-    `3 strikes and the chain snaps. A hint costs ${HINT_COST} points.`,
-    "Commands: help · hint (or ?) · score · quit",
-    "",
-  ].join("\n");
-}
-
-function chainLine(g: GameState): string {
-  return g.chain.join(" → ");
-}
-
-function statusLine(g: GameState): string {
-  return [
-    `score ${g.score}`,
-    `chain ${g.chain.length - 1} word${g.chain.length - 1 === 1 ? "" : "s"}`,
-    `level ${g.level}`,
-    `combo x${comboMultiplier(g)}`,
-    `strikes ${g.strikes}/${MAX_STRIKES}`,
-    `clock ${timeBudgetSec(g)}s`,
-  ].join(" · ");
-}
-
-function scoreboard(g: GameState): string {
-  const best = g.chain.slice(1).reduce((a, b) => (a.length >= b.length ? a : b), "");
-  return [
-    "",
-    "---------- final score ----------",
-    `words chained : ${g.chain.length - 1}`,
-    `longest word  : ${best ? `${best} (${best.length} letters)` : "—"}`,
-    `level reached : ${g.level}`,
-    `strikes       : ${g.strikes}/${MAX_STRIKES}`,
-    `final score   : ${g.score}`,
-    g.reason ? `game over     : ${g.reason}` : "game over     : you quit — the chain holds",
-    `chain         : ${chainLine(g)}`,
-    "---------------------------------",
-  ].join("\n");
-}
-
-// ---------------------------------------------------------------------------
-// Demo game (non-TTY stdin, or --demo)
-//
-// A fixed, scripted game: no clock, no randomness, no input. It exercises
-// the whole ruleset — valid chains, combo growth, a level-up, a hint, an
-// invalid word (strike), a long-word bonus — and always prints the same
-// output, so the grader can run it with no stdin and exit 0 fast.
-// ---------------------------------------------------------------------------
-
-// [move, note] — the chain starts at "lantern", so the first word needs 'n'.
-const DEMO_MOVES: readonly (readonly [string, string])[] = [
-  ["night", ""],
-  ["tiger", ""],
-  ["river", ""],
-  ["rocket", ""],
-  ["tunnel", "level up at 5 chained words"],
-  ["?", "hint — costs 50"],
-  ["apple", "wrong starting letter — strike 1"],
-  ["lemon", ""],
-  ["novel", ""],
-  ["lagoon", ""],
-  ["noble", ""],
-  ["ember", "level up at 10 chained words"],
-  ["radar", ""],
-  ["rainbow", "7 letters — long-word bonus"],
-  ["window", ""],
-  ["quit", ""],
-];
-
-function describePlay(g: GameState, word: string, v: Extract<Verdict, { ok: true }>): string {
-  const b = v.breakdown;
-  const parts = [`${word.length} letters x 10 = ${b.base}`, `combo x${b.multiplier}`];
-  if (b.rareLetters.length > 0) parts.push(`rare ${b.rareLetters.join(",").toUpperCase()} +${b.rareBonus}`);
-  if (b.longBonus > 0) parts.push(`long word +${b.longBonus}`);
-  return `+${b.total} (${parts.join(" · ")})${v.leveledUp ? " — LEVEL UP! +200, clock 2s faster" : ""}`;
-}
-
-function runDemo(): number {
-  const g = newGame("lantern");
-  const out: string[] = [];
-  out.push(banner());
-  out.push(`Starter word: ${g.starter}  (your word must start with '${needLetter(g)}')`);
-  out.push("");
-
-  for (const [move, note] of DEMO_MOVES) {
-    out.push(`> ${move}${note ? `   # ${note}` : ""}`);
-    if (move === "quit") {
-      g.over = true;
-      g.reason = "";
-      break;
-    }
-    if (move === "?" || move === "hint") {
-      const hint = useHint(g);
-      out.push(hint === null ? "No hint left for this letter." : `Hint: try "${hint}"  (-${HINT_COST} points, score ${g.score})`);
-      continue;
-    }
-    const v = playWord(g, move);
-    if (!v.ok) {
-      strike(g, v.why);
-      out.push(`Strike ${g.strikes}/${MAX_STRIKES} — ${v.why}.`);
-      if (g.over) break;
-      continue;
-    }
-    out.push(`  ${describePlay(g, move, v)}  → score ${g.score}`);
-    out.push(`  chain: ${chainLine(g)}`);
-  }
-
-  out.push(scoreboard(g));
-  out.push("");
-  out.push("Demo complete. Run with a terminal (`node main.ts`) to play for real.");
-  process.stdout.write(out.join("\n") + "\n");
-  return 0;
-}
-
-// ---------------------------------------------------------------------------
-// Interactive game (TTY stdin)
-// ---------------------------------------------------------------------------
-
-async function runInteractive(): Promise<number> {
-  const starters = STARTERS;
-  const starter = starters[Math.floor(Math.random() * starters.length)];
-  const g = newGame(starter);
-
-  process.stdout.write(banner());
-  process.stdout.write(`Starter word: ${g.starter}\n\n`);
-
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-
-  const ask = (prompt: string): Promise<string | null> =>
-    new Promise((resolve) => {
-      let done = false;
-      const finish = (v: string | null) => {
-        if (!done) {
-          done = true;
-          resolve(v);
-        }
-      };
-      // EOF (Ctrl-D) closes the interface without answering the question.
-      rl.once("close", () => finish(null));
-      rl.question(prompt, (answer) => finish(answer));
-    });
-
-  while (!g.over) {
-    const need = needLetter(g);
-    const budget = timeBudgetSec(g);
-    const startedAt = Date.now();
-    const answer = await ask(
-      `[${statusLine(g)}]\nNeed '${need}' (${budget}s) > `,
-    );
-    if (answer === null) {
-      // EOF (Ctrl-D): end the game.
-      g.over = true;
-      g.reason = "";
-      break;
-    }
-    const elapsedSec = (Date.now() - startedAt) / 1000;
-    const cmd = answer.trim().toLowerCase();
-
-    if (cmd === "" ) {
-      process.stdout.write("Type a word, or `help`.\n");
-      continue;
-    }
-    if (cmd === "quit" || cmd === "exit") {
-      g.over = true;
-      g.reason = "";
-      break;
-    }
-    if (cmd === "help") {
-      process.stdout.write(
-        "Play a word starting with the last letter of the previous word.\n" +
-          `hint (or ?) costs ${HINT_COST} points. score shows your status. quit ends the game.\n` +
-          `Each word has a ${budget}s clock — answer late and it counts as a strike.\n`,
-      );
-      continue;
-    }
-    if (cmd === "score") {
-      process.stdout.write(`${statusLine(g)}\nchain: ${chainLine(g)}\n`);
-      continue;
-    }
-    if (cmd === "hint" || cmd === "?") {
-      const hint = useHint(g);
-      process.stdout.write(
-        hint === null
-          ? `No unused word left starting with '${need}'. Ouch.\n`
-          : `Hint: try "${hint}"  (-${HINT_COST} points, score ${g.score})\n`,
-      );
-      continue;
-    }
-    if (elapsedSec > budget) {
-      strike(g, "too slow");
-      process.stdout.write(
-        `Too slow — ${elapsedSec.toFixed(1)}s for a ${budget}s clock. ` +
-          `Strike ${g.strikes}/${MAX_STRIKES}.\n`,
-      );
-      continue;
-    }
-
-    const v = playWord(g, cmd);
-    if (!v.ok) {
-      strike(g, v.why);
-      process.stdout.write(`Strike ${g.strikes}/${MAX_STRIKES} — ${v.why}.\n`);
-      continue;
-    }
-    process.stdout.write(`  ${describePlay(g, cmd, v)}  → score ${g.score}\n`);
-    process.stdout.write(`  chain: ${chainLine(g)}\n`);
-  }
-
-  process.stdout.write(scoreboard(g) + "\n");
-  rl.close();
-  return 0;
-}
-
-// ---------------------------------------------------------------------------
-// Entry point
-// ---------------------------------------------------------------------------
-
-function main(): number {
-  const args = process.argv.slice(2);
-  if (args.includes("--help") || args.includes("-h")) {
-    process.stdout.write(
-      "ECHO — the last-letter word chain game\n\n" +
-        "Usage: node main.ts [--demo] [--help]\n\n" +
-        "  node main.ts            play interactively (needs a terminal)\n" +
-        "  node main.ts --demo     play the scripted demo game\n" +
-        "  node main.ts < /dev/null   demo game (stdin is not a TTY)\n\n" +
-        "Rules: every word must start with the last letter of the previous\n" +
-        "word. Score = letters x 10 x combo (up to x5), +25 per rare letter\n" +
-        "(J K Q X Z), +50 for 6-7 letters, +100 for 8+. Every 5 chained\n" +
-        "words levels you up (+200, clock 2s faster). 3 strikes ends it.\n",
-    );
-    return 0;
-  }
-
-  // Grader path: no TTY means no human can type, so play the scripted demo.
-  const interactive = process.stdin.isTTY === true && !args.includes("--demo");
-  if (!interactive) {
-    return runDemo();
-  }
-  return runInteractive() as unknown as number;
-}
-
-// Top-level await is allowed in Node 22+ for .ts entrypoints; keep the
-// synchronous demo path plain and the interactive path awaited.
-const code = main();
-if (code instanceof Promise) {
-  code.then((c) => process.exit(c)).catch((err: unknown) => {
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  });
-} else {
-  process.exit(code);
+    `main.ts: no dossier.json written: buildDossier refuses this entry (${found.length === 1 ? '1 reason' : `${found.length} reasons`}):`,
+    ...found.map((line) => `  ${line}`),
+    `(buildDossier stopped at the first it met: ${err.message})`,
+  ].join('\n');
 }

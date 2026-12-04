@@ -52,25 +52,33 @@ unless you planned for it, because rare letters pay).
 
 ## Run it
 
-Requires Node 22+ (uses the built-in TypeScript runner; no install step).
+The game is a static web page — serve `game/` and open it in a desktop browser:
 
-```
-node main.ts            # interactive game (needs a terminal)
-node main.ts --demo     # scripted demo game — same output every run
-node main.ts --help     # usage and rules
+```sh
+python3 -m http.server 8080 --directory game   # then open http://localhost:8080/
 ```
 
-**Demo vs interactive:** if stdin is not a terminal (for example
-`node main.ts < /dev/null`, or a grader running it with no input), the game
-plays a fixed scripted demo instead of waiting for input that will never
-come: it walks through valid chains, combo growth, a level-up, a hint, a
-wrong-letter strike, and a long-word bonus, then prints the final score and
-exits 0. The demo is fully deterministic — run it twice and the output is
-byte-for-byte identical.
+No install, no network. `?shot=start`, `?shot=play` and `?shot=end` render
+fixed states of the game (used for the screenshots in `screenshots/`).
+
+**Demo vs interactive:** the live page is the interactive game (type a word +
+Enter). The `?shot=` states are frozen stills of the same game, built by
+driving the real game logic with fixed words — deterministic, same output
+every run.
+
+Hand in the entry (copies `game/` + `screenshots/` and writes `dossier.json`):
+
+```sh
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+```
 
 ## Files
 
-- `main.ts` — the whole game: word list, rules, scoring, demo, interactive loop
+- `game/index.html` — the game page (layout + how-to panel)
+- `game/src/` — the game, one job per file: `words.js` (word list), `rules.js` (scoring + validation), `state.js` (chain/score/strikes/clock), `render.js` (page drawing), `input.js` (keyboard + mouse), `shots.js` (fixed screenshot states), `main.js` (bootstrap)
+- `screenshots/` — 3 renders of the game in a browser (start, mid-game, game over)
+- `main.ts` — the hand-in program: copies `game/` + `screenshots/` and writes `dossier.json`
+- `vendor/makefun-game.ts` — make.fun's dossier library, unchanged from the kit
 - `README.md` — this file
 - `LICENSE` — MIT
 
